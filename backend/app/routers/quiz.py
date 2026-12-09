@@ -44,9 +44,26 @@ def generate_quiz(
         db=db,
         user_id=current_user["id"],
         query=query_str,
-        top_k=8,
+        top_k=12,
         document_ids=payload.documentIds or None,
     )
+    if not chunks:
+        # Fallback to any uploaded chunks belonging to the user
+        rows = db.execute(
+            "SELECT id, document_id, doc_name, page_number, content FROM document_chunks WHERE user_id = ? LIMIT 12",
+            (current_user["id"],),
+        ).fetchall()
+        chunks = [
+            {
+                "id": r["id"],
+                "document_id": r["document_id"],
+                "doc_name": r["doc_name"],
+                "page_number": r["page_number"],
+                "content": r["content"],
+                "score": 0.5,
+            }
+            for r in rows
+        ]
 
     questions = generate_quiz_questions(
         subject=payload.subject,

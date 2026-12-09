@@ -1,5 +1,8 @@
+from collections import Counter
 from datetime import date, timedelta
+import hashlib
 import json
+import random
 import re
 import httpx
 
@@ -63,6 +66,164 @@ def _extract_json_block(raw: str):
     return json.loads(cleaned)
 
 
+def _normalize_pdf_text(text: str) -> str:
+    """Clean PDF line-wraps and noise while keeping bullet/colon structure."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    merged: list[str] = []
+    for ln in lines:
+        if not ln:
+            if merged and merged[-1] != "":
+                merged.append("")
+            continue
+        # Skip standalone page numbers / URLs / boilerplate headers
+        if re.fullmatch(r"(?:page\s*)?\d+(?:\s*/\s*\d+)?", ln, flags=re.IGNORECASE):
+            continue
+        if re.match(r"^https?://\S+$", ln):
+            continue
+        is_bullet_or_header = bool(
+            re.match(r"^(?:[-•*]|\d+[.)]|[A-Z][A-Za-z0-9 &/\-]{2,45}:)", ln)
+        )
+        if (
+            merged
+            and merged[-1] != ""
+            and not is_bullet_or_header
+            and not merged[-1].endswith((".", "!", "?", ":"))
+        ):
+            merged[-1] = f"{merged[-1]} {ln}"
+        else:
+            merged.append(ln)
+    return "\n".join(merged)
+
+
+def _clean_sentence(s: str) -> str:
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^[-•*\d.)]+\s*", "", s).strip()
+    return s
+
+
+def _is_noisy_text(s: str) -> bool:
+    if len(s) < 20:
+        return True
+    alpha_chars = sum(1 for ch in s if ch.isalpha())
+    if alpha_chars < len(s) * 0.45:
+        return True
+    if "minimal extractable plain text" in s.lower():
+        return True
+    return False
+
+
+def _extract_study_items(chunks: list[dict]) -> tuple[list[dict], list[str], list[str]]:
+    """Extract clean (term, verb, definition, full_sentence, page, doc_name) items + pools."""
+    items: list[dict] = []
+    seen_sentences: set[str] = set()
+    term_pool: list[str] = []
+    predicate_pool: list[str] = []
+
+    def add_term(t: str):
+        t = t.strip(" .,:;-")
+        if 2 <= len(t) <= 55 and not _is_noisy_text(t + " " * 20):
+            if t.lower() not in {x.lower() for x in term_pool}:
+                term_pool.append(t)
+
+    def add_pred(p: str):
+        p = p.strip().rstrip(".")
+        if 15 <= len(p) <= 170 and p.lower() not in {x.lower() for x in predicate_pool}:
+            predicate_pool.append(p)
+
+    verb_pattern = re.compile(
+        r"^([A-Z][A-Za-z0-9()/,& \-]{1,52}?)\s+"
+        r"(is|are|was|were|refers to|means|defines|describes|represents|"
+        r"consists of|contains|provides|enables|allows|prevents|eliminates|"
+        r"removes|requires|enforces|uses|stores|computes|handles)\s+(.+)$"
+    )
+
+    for chunk in chunks:
+        normalized = _normalize_pdf_text(chunk["content"])
+        doc_name = chunk["doc_name"]
+        page = chunk["page_number"]
+
+        # Pass 1: Colon-separated definitions ("Term: Explanation")
+        for line in normalized.splitlines():
+            line = line.strip()
+            if ":" in line and not line.lower().startswith(("http", "note:", "example:")):
+                head, tail = line.split(":", 1)
+                head = _clean_sentence(head).strip(" :-")
+                tail = _clean_sentence(tail)
+                if 2 <= len(head) <= 55 and 18 <= len(tail) <= 220 and not _is_noisy_text(tail):
+                    # Tail itself might contain multiple sentences; keep first 1-2
+                    tail_sents = re.split(r"(?<=[.!?])\s+", tail)
+                    concise_tail = " ".join(tail_sents[:2]).strip()
+                    key = f"{head.lower()}::{concise_tail.lower()}"
+                    if key not in seen_sentences:
+                        seen_sentences.add(key)
+                        add_term(head)
+                        add_pred(concise_tail)
+                        items.append(
+                            {
+                                "kind": "colon",
+                                "term": head,
+                                "verb": "is",
+                                "predicate": concise_tail.rstrip("."),
+                                "sentence": f"{head}: {concise_tail}",
+                                "doc_name": doc_name,
+                                "page": page,
+                            }
+                        )
+
+        # Pass 2: Sentence-level verb extraction ("X is/enables/uses Y")
+        for raw_sent in re.split(r"(?<=[.!?])\s+", normalized):
+            sent = _clean_sentence(raw_sent)
+            if _is_noisy_text(sent) or len(sent) > 230:
+                continue
+            if sent.lower() in seen_sentences:
+                continue
+            m = verb_pattern.match(sent)
+            if m:
+                subj, verb, pred = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
+                if len(subj.split()) <= 7 and len(pred) >= 12:
+                    seen_sentences.add(sent.lower())
+                    add_term(subj)
+                    add_pred(pred)
+                    items.append(
+                        {
+                            "kind": "verb",
+                            "term": subj,
+                            "verb": verb,
+                            "predicate": pred.rstrip("."),
+                            "sentence": sent,
+                            "doc_name": doc_name,
+                            "page": page,
+                        }
+                    )
+                    continue
+
+            # Pass 3: Clean standalone factual sentences for cloze / comprehension
+            if 35 <= len(sent) <= 190:
+                seen_sentences.add(sent.lower())
+                add_pred(sent)
+                # Extract capitalized noun-like terms inside sentence for cloze
+                caps = re.findall(r"\b[A-Z][A-Za-z0-9\-]{2,}(?:\s+[A-Z][A-Za-z0-9\-]{2,}){0,2}\b", sent)
+                for c_term in caps:
+                    add_term(c_term)
+                items.append(
+                    {
+                        "kind": "fact",
+                        "term": caps[0] if caps else "",
+                        "verb": "",
+                        "predicate": sent.rstrip("."),
+                        "sentence": sent,
+                        "doc_name": doc_name,
+                        "page": page,
+                    }
+                )
+
+        # Also harvest high-frequency capitalized phrases from chunk for distractor diversity
+        for phrase in re.findall(r"\b[A-Z][A-Za-z0-9\-]{2,}(?:\s+[A-Z][A-Za-z0-9\-]{2,}){0,2}\b", normalized):
+            add_term(phrase)
+
+    return items, term_pool, predicate_pool
+
+
 def generate_rag_answer(
     query: str,
     chunks: list[dict],
@@ -108,12 +269,12 @@ def generate_rag_answer(
     if llm_reply:
         return llm_reply, (sources if show_sources else [])
 
-    # Local grounded RAG synthesis fallback
     sentences: list[str] = []
     for chunk in chunks[:3]:
-        for sent in re.split(r"(?<=[.!?])\s+", chunk["content"]):
-            s = sent.strip()
-            if len(s) >= 25 and s not in sentences:
+        normalized = _normalize_pdf_text(chunk["content"])
+        for sent in re.split(r"(?<=[.!?])\s+", normalized):
+            s = _clean_sentence(sent)
+            if len(s) >= 25 and s not in sentences and not _is_noisy_text(s):
                 sentences.append(s)
 
     if response_style == "Simple":
@@ -121,7 +282,7 @@ def generate_rag_answer(
         answer = f"Quick summary from your notes for \"{query}\":\n\n{key_points or chunks[0]['content'][:350]}"
     elif response_style == "Detailed":
         excerpts = "\n\n".join(
-            f"From {c['doc_name']} (Page {c['page_number']}):\n{c['content'][:420]}"
+            f"From {c['doc_name']} (Page {c['page_number']}):\n{_normalize_pdf_text(c['content'])[:420]}"
             for c in chunks[:3]
         )
         answer = (
@@ -224,6 +385,63 @@ FALLBACK_QUIZ_BANK = {
 }
 
 
+def _build_mcq(
+    q_id: int,
+    question: str,
+    correct_text: str,
+    distractors: list[str],
+    explanation: str,
+    topic: str,
+    rng: random.Random,
+) -> dict:
+    clean_correct = correct_text.strip().rstrip(".")
+    picked_wrong: list[str] = []
+    seen_lower = {clean_correct.lower()}
+    for d in distractors:
+        dc = d.strip().rstrip(".")
+        if dc and dc.lower() not in seen_lower and len(dc) >= 2:
+            seen_lower.add(dc.lower())
+            picked_wrong.append(dc)
+        if len(picked_wrong) == 3:
+            break
+
+    generic_backup = [
+        "None of the concepts described in this module",
+        "An unrelated structural component",
+        "A manual unindexed fallback procedure",
+    ]
+    for gb in generic_backup:
+        if len(picked_wrong) >= 3:
+            break
+        if gb.lower() not in seen_lower:
+            picked_wrong.append(gb)
+
+    all_opts = picked_wrong[:3] + [clean_correct]
+    rng.shuffle(all_opts)
+    correct_idx = all_opts.index(clean_correct)
+    letters = ["A", "B", "C", "D"]
+    formatted = [f"{letters[i]}. {opt}" for i, opt in enumerate(all_opts)]
+    return {
+        "id": q_id,
+        "question": question,
+        "options": formatted,
+        "correctAnswer": correct_idx,
+        "explanation": explanation,
+        "topic": topic,
+    }
+
+
+def _verb_question_phrase(verb: str) -> str:
+    v = verb.lower()
+    if v in {"is", "was"}:
+        return "best describes"
+    if v in {"are", "were"}:
+        return "best describe"
+    if v in {"means", "refers to", "defines", "describes", "represents"}:
+        return "refers to"
+    return f"specifically {v}"
+
+
 def generate_quiz_questions(
     subject: str,
     topic: str,
@@ -264,76 +482,121 @@ def generate_quiz_questions(
             except Exception:
                 pass
 
-        # Local extractive MCQ generator from real document sentences
+        items, term_pool, predicate_pool = _extract_study_items(chunks)
+        seed_val = int(hashlib.md5(f"{subject}:{topic}:{len(chunks)}".encode()).hexdigest()[:8], 16)
+        rng = random.Random(seed_val)
         generated: list[dict] = []
-        pool_sentences: list[str] = []
-        for c in chunks:
-            for s in re.split(r"(?<=[.!?])\s+", c["content"]):
-                s = re.sub(r"\s+", " ", s).strip()
-                if 45 <= len(s) <= 190:
-                    pool_sentences.append(s)
+        used_questions: set[str] = set()
 
-        # Build candidate key phrases for blanking / concept matching
-        candidate_pairs: list[tuple[str, str]] = []
-        for s in pool_sentences:
-            match = re.match(r"^([A-Za-z0-9 \-]{3,35}?)\s+(?:is|are|refers to|means|defines)\s+(.+)$", s)
-            if match:
-                term, definition = match.group(1).strip(), match.group(2).strip()
-                candidate_pairs.append((term, definition))
+        def cap_first(text: str) -> str:
+            return text[0].upper() + text[1:] if text else text
 
-        distractor_terms = [t for t, _ in candidate_pairs] + [
-            "Sequential Indexing",
-            "Heuristic Approximation",
-            "Static Partitioning",
-            "Passive Repetition",
-            "Linear Decomposition",
-        ]
+        # 1. Definition & Verb items -> alternate between "What is X?" (predicate options) and "Which concept ...?" (term options)
+        structured_items = [it for it in items if it["kind"] in ("colon", "verb")]
+        for idx, it in enumerate(structured_items):
+            if len(generated) >= question_count:
+                break
+            term = it["term"]
+            verb = it["verb"]
+            pred = it["predicate"]
+            ask_term = (idx % 2 == 1) and len(term_pool) >= 4
 
-        for idx, (term, definition) in enumerate(candidate_pairs[:question_count], start=1):
-            others = [d for d in distractor_terms if d.lower() != term.lower()][:3]
-            while len(others) < 3:
-                others.append(f"Concept Option {len(others) + 1}")
-            correct_pos = idx % 4
-            raw_opts = others[:correct_pos] + [term] + others[correct_pos:]
-            letters = ["A", "B", "C", "D"]
-            options = [f"{letters[i]}. {opt}" for i, opt in enumerate(raw_opts[:4])]
-            generated.append(
-                {
-                    "id": idx,
-                    "question": f"Which concept from your notes {definition.rstrip('.')}?",
-                    "options": options,
-                    "correctAnswer": correct_pos,
-                    "explanation": f"From your study notes: {term} — {definition}",
-                    "topic": topic or subject,
-                }
-            )
+            if ask_term:
+                if it["kind"] == "colon" or verb.lower() in {"is", "are", "was", "were", "means", "refers to"}:
+                    q_text = f"Which concept or term from your {subject} notes is defined as: \"{pred}\"?"
+                else:
+                    q_text = f"Which concept in {subject} {verb} {pred}?"
+                distractors = [t for t in term_pool if t.lower() != term.lower()]
+                rng.shuffle(distractors)
+                if q_text.lower() not in used_questions:
+                    used_questions.add(q_text.lower())
+                    generated.append(
+                        _build_mcq(
+                            q_id=len(generated) + 1,
+                            question=q_text,
+                            correct_text=term,
+                            distractors=distractors,
+                            explanation=f"From {it['doc_name']} (Page {it['page']}): {it['sentence']}",
+                            topic=topic or subject,
+                            rng=rng,
+                        )
+                    )
+            else:
+                if it["kind"] == "colon" or verb.lower() in {"is", "are", "was", "were"}:
+                    q_text = f"According to your notes, what is {term}?"
+                elif verb.lower() in {"means", "refers to", "defines", "describes", "represents"}:
+                    q_text = f"What does {term} refer to in {subject}?"
+                else:
+                    q_text = f"According to your notes, what does {term} do ({verb})?"
 
-        # Fill remaining questions with statement-verification MCQs from actual chunks
-        if len(generated) < question_count:
-            for s in pool_sentences:
-                if len(generated) >= question_count:
-                    break
-                if any(s in g["explanation"] for g in generated):
+                correct_opt = cap_first(pred) if it["kind"] == "colon" or verb.lower() in {"is", "are", "was", "were", "means", "refers to"} else cap_first(f"It {verb} {pred}")
+                distractors = [cap_first(p) for p in predicate_pool if p.lower() != pred.lower()]
+                rng.shuffle(distractors)
+                if q_text.lower() not in used_questions and len(distractors) >= 1:
+                    used_questions.add(q_text.lower())
+                    generated.append(
+                        _build_mcq(
+                            q_id=len(generated) + 1,
+                            question=q_text,
+                            correct_text=correct_opt,
+                            distractors=distractors,
+                            explanation=f"From {it['doc_name']} (Page {it['page']}): {it['sentence']}",
+                            topic=topic or subject,
+                            rng=rng,
+                        )
+                    )
+
+        # 2. Cloze / Fill-in-the-blank from factual items when more questions are needed
+        for it in items:
+            if len(generated) >= question_count:
+                break
+            term = it["term"]
+            sent = it["sentence"]
+            if term and term in sent and len(term_pool) >= 4:
+                blanked = sent.replace(term, "______", 1)
+                q_text = f"Fill in the blank based on your study notes:\n\"{blanked}\""
+                if q_text.lower() in used_questions:
                     continue
-                idx = len(generated) + 1
-                correct_pos = idx % 4
-                wrong = [
-                    "It eliminates the need to verify core assumptions in practice.",
-                    "It applies only when all underlying data structures are unindexed.",
-                    "It prevents any form of structured decomposition or review.",
-                ]
-                raw_opts = wrong[:correct_pos] + [s] + wrong[correct_pos:]
-                letters = ["A", "B", "C", "D"]
+                distractors = [t for t in term_pool if t.lower() != term.lower()]
+                rng.shuffle(distractors)
+                used_questions.add(q_text.lower())
                 generated.append(
-                    {
-                        "id": idx,
-                        "question": f"According to your uploaded {subject} notes, which statement accurately describes a key point in {topic}?",
-                        "options": [f"{letters[i]}. {opt}" for i, opt in enumerate(raw_opts[:4])],
-                        "correctAnswer": correct_pos,
-                        "explanation": f"Verified directly from your study notes: \"{s}\"",
-                        "topic": topic or subject,
-                    }
+                    _build_mcq(
+                        q_id=len(generated) + 1,
+                        question=q_text,
+                        correct_text=term,
+                        distractors=distractors,
+                        explanation=f"From {it['doc_name']} (Page {it['page']}): {sent}",
+                        topic=topic or subject,
+                        rng=rng,
+                    )
                 )
+
+        # 3. Comprehension MCQ using distinct real predicates from notes if still short
+        fact_items = [it for it in items if it["sentence"] not in {g["explanation"].split(": ", 1)[-1] for g in generated}]
+        for it in fact_items:
+            if len(generated) >= question_count:
+                break
+            sent = it["sentence"].rstrip(".")
+            distractors = [cap_first(p) for p in predicate_pool if p.lower() != sent.lower()]
+            if len(distractors) < 2:
+                continue
+            rng.shuffle(distractors)
+            q_text = f"Which statement appears in {it['doc_name']} (Page {it['page']}) regarding {subject}?"
+            if q_text.lower() in used_questions:
+                continue
+            used_questions.add(q_text.lower())
+            generated.append(
+                _build_mcq(
+                    q_id=len(generated) + 1,
+                    question=q_text,
+                    correct_text=cap_first(sent),
+                    distractors=distractors,
+                    explanation=f"Verified from {it['doc_name']} (Page {it['page']}): {it['sentence']}",
+                    topic=topic or subject,
+                    rng=rng,
+                )
+            )
 
         if generated:
             return generated[:question_count]
@@ -379,54 +642,63 @@ def generate_flashcards_from_context(
             except Exception:
                 pass
 
+        items, term_pool, _ = _extract_study_items(chunks)
         cards: list[dict] = []
-        for c in chunks:
-            for line in c["content"].splitlines():
-                line = line.strip()
-                if ":" in line and 12 <= len(line) <= 220:
-                    front_part, back_part = line.split(":", 1)
-                    front_part = front_part.strip(" -•*")
-                    back_part = back_part.strip()
-                    if 3 <= len(front_part) <= 60 and len(back_part) >= 12:
-                        cards.append(
-                            {
-                                "subject": subject,
-                                "front": f"What is {front_part}?",
-                                "back": back_part,
-                            }
-                        )
-                if len(cards) >= count:
-                    break
+        seen_fronts: set[str] = set()
+
+        for it in items:
             if len(cards) >= count:
                 break
+            term = it["term"]
+            verb = it["verb"].lower()
+            pred = it["predicate"]
+            sent = it["sentence"]
 
+            if it["kind"] == "colon":
+                front = f"What is {term}?"
+                back = pred if pred.endswith(".") else f"{pred}."
+            elif it["kind"] == "verb":
+                if verb in {"is", "was"}:
+                    front = f"What is {term}?"
+                elif verb in {"are", "were"}:
+                    front = f"What are {term}?"
+                elif verb in {"means", "refers to", "defines", "describes", "represents"}:
+                    front = f"Define {term}."
+                else:
+                    front = f"What is the role of {term}?"
+                back = sent
+            else:
+                # Create a clean fill-in-the-blank or term-focus flashcard rather than a robotic template
+                if term and term in sent:
+                    front = f"Fill in the blank:\n{sent.replace(term, '______', 1)}"
+                    back = f"{term} — {sent}"
+                else:
+                    continue
+
+            if front.lower() not in seen_fronts:
+                seen_fronts.add(front.lower())
+                cards.append({"subject": subject, "front": front, "back": back})
+
+        # Fallback: convert remaining clean facts into concise recall prompts
         if len(cards) < count:
-            for c in chunks:
-                for sent in re.split(r"(?<=[.!?])\s+", c["content"]):
-                    sent = sent.strip()
-                    match = re.match(r"^([A-Za-z0-9 \-]{3,40}?)\s+(?:is|are|refers to|means)\s+(.+)$", sent)
-                    if match:
-                        cards.append(
-                            {
-                                "subject": subject,
-                                "front": f"Define: {match.group(1).strip()}",
-                                "back": sent,
-                            }
-                        )
-                    elif 45 <= len(sent) <= 200 and len(cards) < count:
-                        words = sent.split()
-                        topic_hint = " ".join(words[:4]).strip(",;:")
-                        cards.append(
-                            {
-                                "subject": subject,
-                                "front": f"Explain the key takeaway from {c['doc_name']} (Page {c['page_number']}) regarding \"{topic_hint}...\"",
-                                "back": sent,
-                            }
-                        )
-                    if len(cards) >= count:
-                        break
+            for it in items:
                 if len(cards) >= count:
                     break
+                sent = it["sentence"]
+                words = sent.split()
+                if len(words) < 6:
+                    continue
+                # Find a meaningful keyword to quiz on
+                key_term = next((t for t in term_pool if t.lower() in sent.lower()), None)
+                if key_term:
+                    front = f"How does {key_term} work according to your notes?"
+                    back = sent
+                else:
+                    front = f"Recall the key concept about: {' '.join(words[:5]).rstrip(',;:.')}..."
+                    back = sent
+                if front.lower() not in seen_fronts:
+                    seen_fronts.add(front.lower())
+                    cards.append({"subject": subject, "front": front, "back": back})
 
         if cards:
             return cards[:count]

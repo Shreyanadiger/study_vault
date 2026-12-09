@@ -54,6 +54,13 @@ export function Quiz() {
   const [difficulty, setDifficulty] = useState('Medium');
   const [questionCount, setQuestionCount] = useState(5);
 
+  React.useEffect(() => {
+    if (topics.length > 0) {
+      setSubject(topics[0].subject || subjectOptions[0]);
+      setTopic(topics[0].name || topicOptions[0]);
+    }
+  }, [topics]);
+
   const questions = quizData?.questions || [];
   const currentQ = questions[currentQuestionIndex];
   const totalQuestions = questions.length;

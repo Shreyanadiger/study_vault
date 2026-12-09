@@ -121,7 +121,12 @@ def test_end_to_end_study_workflow(client: TestClient):
     )
     assert quiz_resp.status_code == 200
     quiz = quiz_resp.json()
-    assert len(quiz["questions"]) >= 1
+    assert len(quiz["questions"]) >= 3
+    for q in quiz["questions"]:
+        assert len(q["options"]) == 4
+        assert len(set(q["options"])) == 4
+        assert "?" in q["question"]
+        assert "eliminates the need to verify" not in " ".join(q["options"])
 
     answers = {str(i): q["correctAnswer"] for i, q in enumerate(quiz["questions"])}
     submit_resp = client.post(
@@ -142,7 +147,9 @@ def test_end_to_end_study_workflow(client: TestClient):
     )
     assert fc_gen.status_code == 201
     cards = fc_gen.json()["flashcards"]
-    assert len(cards) >= 1
+    assert len(cards) >= 3
+    for c in cards:
+        assert "Explain the key takeaway from" not in c["front"]
 
     fc_patch = client.patch(
         f"/api/flashcards/{cards[0]['id']}",

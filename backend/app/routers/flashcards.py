@@ -73,7 +73,7 @@ def generate_flashcards(
         db=db,
         user_id=current_user["id"],
         query=query,
-        top_k=8,
+        top_k=12,
         document_ids=doc_ids,
     )
 
@@ -86,15 +86,25 @@ def generate_flashcards(
         if doc_row:
             resolved_subject = doc_row["subject"]
 
+    existing_rows = db.execute(
+        "SELECT front FROM flashcards WHERE user_id = ?",
+        (current_user["id"],),
+    ).fetchall()
+    existing_fronts = {r["front"].strip().lower() for r in existing_rows}
+
     generated = generate_flashcards_from_context(
         subject=resolved_subject,
-        count=payload.count,
+        count=payload.count + len(existing_fronts),
         chunks=chunks,
     )
+    fresh = [item for item in generated if item["front"].strip().lower() not in existing_fronts]
+    if not fresh:
+        fresh = generated
+    fresh = fresh[: payload.count]
 
     now = datetime.now(timezone.utc).isoformat()
     created_cards: list[dict] = []
-    for item in generated:
+    for item in fresh:
         card_id = f"fc-{uuid.uuid4().hex[:12]}"
         db.execute(
             """
