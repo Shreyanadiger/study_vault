@@ -17,7 +17,15 @@ import './styles/global.css';
 import './styles/components.css';
 
 function ProtectedRoutes() {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, isLoadingSession } = useApp();
+
+  if (isLoadingSession) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
+        Loading StudyVault AI...
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
@@ -27,7 +35,15 @@ function ProtectedRoutes() {
 }
 
 function AuthRoute() {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, isLoadingSession } = useApp();
+
+  if (isLoadingSession) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
+        Loading StudyVault AI...
+      </div>
+    );
+  }
 
   if (isAuthenticated) {
     return <Navigate to="/" replace />;

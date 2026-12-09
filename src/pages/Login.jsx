@@ -1,18 +1,42 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { BookOpenCheck, Lock, Mail, User, ArrowRight, Sparkles } from 'lucide-react';
+import { BookOpenCheck, Lock, Mail, User, ArrowRight, AlertCircle, Sparkles } from 'lucide-react';
 
 export function Login() {
-  const { login } = useApp();
+  const { login, loginDemo } = useApp();
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!email.trim() || !password.trim()) return;
-    login(email, password, isRegister ? name : undefined);
+    if (isRegister && !name.trim()) return;
+
+    setErrorMsg('');
+    setIsSubmitting(true);
+    try {
+      await login(email.trim(), password, isRegister ? name.trim() : undefined);
+    } catch (err) {
+      setErrorMsg(err.message || 'Authentication failed. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDemoLogin = async () => {
+    setErrorMsg('');
+    setIsSubmitting(true);
+    try {
+      await loginDemo();
+    } catch (err) {
+      setErrorMsg(err.message || 'Demo login failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -54,6 +78,24 @@ export function Login() {
             {isRegister ? 'Create your personal study vault account' : 'Sign in to access your AI study vault'}
           </p>
         </div>
+
+        {errorMsg && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            padding: '0.75rem 1rem',
+            marginBottom: '1.25rem',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: 'var(--danger-bg)',
+            color: 'var(--danger)',
+            fontSize: '0.84375rem',
+            fontWeight: 500
+          }}>
+            <AlertCircle size={16} />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         {/* Auth Form */}
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -102,13 +144,18 @@ export function Login() {
                 onChange={e => setPassword(e.target.value)}
                 className="input-field"
                 style={{ paddingLeft: '2.5rem' }}
+                minLength={4}
                 required
               />
             </div>
           </div>
 
-          <button type="submit" className="btn btn-primary btn-lg" style={{ width: '100%', marginTop: '0.5rem' }}>
-            {isRegister ? 'Create Account' : 'Sign In'} <ArrowRight size={18} />
+          <button type="submit" className="btn btn-primary btn-lg" style={{ width: '100%', marginTop: '0.5rem' }} disabled={isSubmitting}>
+            {isSubmitting ? 'Please wait...' : (isRegister ? 'Create Account' : 'Sign In')} {!isSubmitting && <ArrowRight size={18} />}
+          </button>
+
+          <button type="button" onClick={handleDemoLogin} className="btn btn-secondary" style={{ width: '100%' }} disabled={isSubmitting}>
+            <Sparkles size={16} /> Continue with Demo Account
           </button>
         </form>
 
@@ -117,7 +164,7 @@ export function Login() {
           {isRegister ? 'Already have an account?' : "Don't have an account?"}{' '}
           <button
             type="button"
-            onClick={() => setIsRegister(prev => !prev)}
+            onClick={() => { setIsRegister(prev => !prev); setErrorMsg(''); }}
             style={{ background: 'none', border: 'none', color: 'var(--accent)', fontWeight: 600, cursor: 'pointer', padding: 0 }}
           >
             {isRegister ? 'Sign In' : 'Register Now'}

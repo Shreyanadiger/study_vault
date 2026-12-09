@@ -1,27 +1,35 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
 import {
   User,
   Sun,
   Moon,
-  Bell,
   Sparkles,
-  Save,
-  Sliders,
-  CheckCircle2
+  Save
 } from 'lucide-react';
 
 export function Settings() {
-  const { profile, setProfile, addToast } = useApp();
+  const { profile, updateProfile, addToast } = useApp();
   const { theme, toggleTheme } = useTheme();
 
   const [formData, setFormData] = useState({ ...profile });
+  const [isSaving, setIsSaving] = useState(false);
 
-  const handleSave = (e) => {
+  useEffect(() => {
+    setFormData({ ...profile });
+  }, [profile]);
+
+  const handleSave = async (e) => {
     e.preventDefault();
-    setProfile(formData);
-    addToast('Settings preferences saved successfully!', 'success');
+    setIsSaving(true);
+    try {
+      await updateProfile(formData);
+    } catch (err) {
+      addToast(err.message || 'Failed to save settings.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -43,9 +51,10 @@ export function Settings() {
               <label className="input-label">Full Name</label>
               <input
                 type="text"
-                value={formData.name}
+                value={formData.name || ''}
                 onChange={e => setFormData({ ...formData, name: e.target.value })}
                 className="input-field"
+                required
               />
             </div>
 
@@ -53,9 +62,10 @@ export function Settings() {
               <label className="input-label">Email Address</label>
               <input
                 type="email"
-                value={formData.email}
+                value={formData.email || ''}
                 onChange={e => setFormData({ ...formData, email: e.target.value })}
                 className="input-field"
+                required
               />
             </div>
 
@@ -63,7 +73,7 @@ export function Settings() {
               <label className="input-label">Course / Degree</label>
               <input
                 type="text"
-                value={formData.course}
+                value={formData.course || ''}
                 onChange={e => setFormData({ ...formData, course: e.target.value })}
                 className="input-field"
               />
@@ -72,7 +82,7 @@ export function Settings() {
             <div className="input-group">
               <label className="input-label">Academic Year</label>
               <select
-                value={formData.year}
+                value={formData.year || '3rd Year'}
                 onChange={e => setFormData({ ...formData, year: e.target.value })}
                 className="select-field"
               >
@@ -114,7 +124,7 @@ export function Settings() {
             <div className="input-group">
               <label className="input-label">AI Response Style</label>
               <select
-                value={formData.aiResponseStyle}
+                value={formData.aiResponseStyle || 'Balanced'}
                 onChange={e => setFormData({ ...formData, aiResponseStyle: e.target.value })}
                 className="select-field"
               >
@@ -129,7 +139,9 @@ export function Settings() {
               <input
                 type="number"
                 step="0.5"
-                value={formData.dailyGoalHours}
+                min="0.5"
+                max="16"
+                value={formData.dailyGoalHours ?? 3.5}
                 onChange={e => setFormData({ ...formData, dailyGoalHours: Number(e.target.value) })}
                 className="input-field"
               />
@@ -143,7 +155,7 @@ export function Settings() {
             </div>
             <input
               type="checkbox"
-              checked={formData.showSourcesToggle}
+              checked={Boolean(formData.showSourcesToggle)}
               onChange={e => setFormData({ ...formData, showSourcesToggle: e.target.checked })}
               style={{ width: '20px', height: '20px', accentColor: 'var(--accent)', cursor: 'pointer' }}
             />
@@ -152,8 +164,8 @@ export function Settings() {
 
         {/* Submit Save Button */}
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button type="submit" className="btn btn-primary btn-lg">
-            <Save size={18} /> Save Settings
+          <button type="submit" className="btn btn-primary btn-lg" disabled={isSaving}>
+            <Save size={18} /> {isSaving ? 'Saving...' : 'Save Settings'}
           </button>
         </div>
       </form>

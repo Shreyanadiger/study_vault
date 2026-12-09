@@ -5,61 +5,68 @@ import {
   Upload,
   FileText,
   Search,
-  Filter,
   Eye,
   Trash2,
-  CheckCircle,
-  Clock,
-  AlertTriangle,
   MessageSquare,
-  X,
-  FileCode,
-  FileType
+  X
 } from 'lucide-react';
 
 export function Documents() {
   const navigate = useNavigate();
-  const { documents, addDocument, deleteDocument } = useApp();
+  const { documents, uploadDocument, deleteDocument, addToast } = useApp();
 
   const [filterType, setFilterType] = useState('All');
   const [sortBy, setSortBy] = useState('Newest');
   const [searchDocQuery, setSearchDocQuery] = useState('');
+  const [subjectInput, setSubjectInput] = useState('');
   const [selectedDoc, setSelectedDoc] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
 
-  const handleSimulatedUpload = (e) => {
+  const processUpload = async (file) => {
+    if (!file) return;
+    setIsUploading(true);
+    setUploadProgress(35);
+
+    try {
+      setUploadProgress(65);
+      await uploadDocument(file, subjectInput.trim());
+      setUploadProgress(100);
+      setSubjectInput('');
+    } catch (err) {
+      addToast(err.message || 'Failed to upload document.', 'error');
+    } finally {
+      setTimeout(() => {
+        setIsUploading(false);
+        setUploadProgress(0);
+      }, 250);
+    }
+  };
+
+  const handleFileInput = (e) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
-    const file = files[0];
+    processUpload(files[0]);
+    e.target.value = '';
+  };
 
-    setIsUploading(true);
-    setUploadProgress(20);
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const files = e.dataTransfer.files;
+    if (files && files.length > 0) {
+      processUpload(files[0]);
+    }
+  };
 
-    const interval = setInterval(() => {
-      setUploadProgress(prev => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setTimeout(() => {
-            addDocument({
-              id: `doc-${Date.now()}`,
-              name: file.name,
-              type: file.name.split('.').pop().toUpperCase(),
-              size: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
-              pages: 24,
-              uploadedAt: 'Just now',
-              status: 'Processed',
-              subject: 'General Study Material',
-              extractedPreview: `Extracted content simulation for ${file.name}. High-level summary of formulas, definitions, and structural concepts ready for RAG AI query.`
-            });
-            setIsUploading(false);
-            setUploadProgress(0);
-          }, 300);
-          return 100;
-        }
-        return prev + 25;
-      });
-    }, 200);
+  const handleDelete = async (docId) => {
+    try {
+      await deleteDocument(docId);
+      if (selectedDoc?.id === docId) setSelectedDoc(null);
+    } catch (err) {
+      addToast(err.message || 'Failed to delete document.', 'error');
+    }
   };
 
   const filteredDocs = documents.filter(doc => {
@@ -69,7 +76,8 @@ export function Documents() {
     return matchesFilter && matchesSearch;
   }).sort((a, b) => {
     if (sortBy === 'Name') return a.name.localeCompare(b.name);
-    return b.id.localeCompare(a.id);
+    if (sortBy === 'Oldest') return (a.createdAt || '').localeCompare(b.createdAt || '');
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
   });
 
   return (
@@ -81,16 +89,38 @@ export function Documents() {
         </div>
       </div>
 
+      {/* Optional Subject Tag */}
+      <div style={{ maxWidth: '420px', marginBottom: '1rem' }}>
+        <input
+          type="text"
+          className="input-field"
+          placeholder="Optional subject tag (auto-detected if left blank)"
+          value={subjectInput}
+          onChange={(e) => setSubjectInput(e.target.value)}
+        />
+      </div>
+
       {/* Drag & Drop Upload Zone */}
-      <div className="dropzone" style={{ marginBottom: '2rem' }}>
+      <div
+        className="dropzone"
+        style={{
+          marginBottom: '2rem',
+          borderColor: isDragging ? 'var(--accent)' : undefined,
+          backgroundColor: isDragging ? 'var(--accent-light)' : undefined
+        }}
+        onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={handleDrop}
+      >
         <input
           type="file"
           id="file-upload"
           style={{ display: 'none' }}
-          onChange={handleSimulatedUpload}
-          accept=".pdf,.pptx,.docx,.txt"
+          onChange={handleFileInput}
+          accept=".pdf,.pptx,.docx,.txt,.md"
+          disabled={isUploading}
         />
-        <label htmlFor="file-upload" style={{ cursor: 'pointer', display: 'block' }}>
+        <label htmlFor="file-upload" style={{ cursor: isUploading ? 'wait' : 'pointer', display: 'block' }}>
           <div style={{
             width: '56px',
             height: '56px',
@@ -109,14 +139,14 @@ export function Documents() {
             or <span style={{ color: 'var(--accent)', fontWeight: 600 }}>browse from your computer</span>
           </p>
           <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Supported formats: PDF, PPTX, DOCX, TXT (Max size: 10 MB)
+            Supported formats: PDF, PPTX, DOCX, TXT, MD (Max size: 15 MB)
           </p>
         </label>
 
         {isUploading && (
           <div style={{ marginTop: '1.5rem', maxWidth: '400px', margin: '1.5rem auto 0 auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', marginBottom: '0.375rem' }}>
-              <span>Uploading & processing...</span>
+              <span>Extracting text & indexing for RAG...</span>
               <span>{uploadProgress}%</span>
             </div>
             <div className="progress-bar-bg">
@@ -135,7 +165,7 @@ export function Documents() {
         alignItems: 'center',
         marginBottom: '1.25rem'
       }}>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Type:</span>
           {['All', 'PDF', 'PPTX', 'DOCX', 'TXT'].map(type => (
             <button
@@ -225,7 +255,7 @@ export function Documents() {
                         <Eye size={15} />
                       </button>
                       <button
-                        onClick={() => deleteDocument(doc.id)}
+                        onClick={() => handleDelete(doc.id)}
                         className="btn btn-ghost btn-sm btn-icon"
                         style={{ color: 'var(--danger)' }}
                         title="Delete Document"
@@ -279,8 +309,9 @@ export function Documents() {
                   fontSize: '0.875rem',
                   lineHeight: '1.6',
                   color: 'var(--text-secondary)',
-                  maxHeight: '180px',
-                  overflowY: 'auto'
+                  maxHeight: '220px',
+                  overflowY: 'auto',
+                  whiteSpace: 'pre-wrap'
                 }}>
                   {selectedDoc.extractedPreview}
                 </div>

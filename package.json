@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "backend": "python -m uvicorn app.main:app --app-dir backend --reload --reload-dir backend/app --port 8000"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

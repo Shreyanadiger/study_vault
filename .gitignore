@@ -20,3 +20,12 @@ yarn-error.log*
 # Local env files
 .env
 .env.local
+
+# Backend artifacts
+backend/.env
+backend/data/
+backend/uploads/
+__pycache__/
+*.pyc
+*.db
+.pytest_cache/

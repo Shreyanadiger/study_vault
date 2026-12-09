@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { apiService } from '../services/api';
 import {
   Calendar,
   Sparkles,
@@ -11,40 +12,37 @@ import {
 
 export function StudyPlanner() {
   const { studyPlan, setStudyPlan, addToast } = useApp();
-  const [examDate, setExamDate] = useState('2026-08-30');
+  const [examDate, setExamDate] = useState('2026-12-24');
   const [dailyHours, setDailyHours] = useState('3.0');
   const [preference, setPreference] = useState('Balanced');
   const [isGenerating, setIsGenerating] = useState(false);
 
-  const toggleDayCompletion = (dayNum) => {
-    setStudyPlan(prev => ({
-      ...prev,
-      days: prev.days.map(d => d.dayNumber === dayNum ? { ...d, completed: !d.completed } : d)
-    }));
-    addToast('Schedule progress updated!', 'success');
+  const toggleDayCompletion = async (dayNum, currentCompleted) => {
+    try {
+      const updatedPlan = await apiService.toggleStudyDay(dayNum, !currentCompleted);
+      setStudyPlan(updatedPlan);
+      addToast('Schedule progress updated!', 'success');
+    } catch (err) {
+      addToast(err.message || 'Could not update schedule.', 'error');
+    }
   };
 
-  const handleGeneratePlan = (e) => {
+  const handleGeneratePlan = async (e) => {
     e.preventDefault();
     setIsGenerating(true);
-    setTimeout(() => {
-      const generated = {
-        title: "Your 7-Day Personalized Study Schedule",
-        totalHours: Number(dailyHours) * 7,
-        days: [
-          { dayNumber: 1, dayName: "Day 1", subject: "Core Concepts Review", topics: ["Module Overview", "Key Terminology"], duration: `${dailyHours} hours`, priority: "High", completed: false },
-          { dayNumber: 2, dayName: "Day 2", subject: "In-depth Theory", topics: ["Definitions", "Architectural Rules"], duration: `${dailyHours} hours`, priority: "High", completed: false },
-          { dayNumber: 3, dayName: "Day 3", subject: "Practical Applications", topics: ["Solved Examples", "Formula Derivations"], duration: `${dailyHours} hours`, priority: "Medium", completed: false },
-          { dayNumber: 4, dayName: "Day 4", subject: "Active Recall Practice", topics: ["Flashcards Recall", "Self-testing"], duration: `${dailyHours} hours`, priority: "Medium", completed: false },
-          { dayNumber: 5, dayName: "Day 5", subject: "Mock Assessment", topics: ["Timed Quiz", "Weak Areas Drill"], duration: `${dailyHours} hours`, priority: "High", completed: false },
-          { dayNumber: 6, dayName: "Day 6", subject: "Targeted Revision", topics: ["Incorrect Answers Review", "Summary Notes"], duration: `${dailyHours} hours`, priority: "Medium", completed: false },
-          { dayNumber: 7, dayName: "Day 7", subject: "Final Exam Preparation", topics: ["Comprehensive Review", "Key Points Sweep"], duration: `${dailyHours} hours`, priority: "High", completed: false }
-        ]
-      };
+    try {
+      const generated = await apiService.createStudyPlan({
+        examDate,
+        dailyHours: Number(dailyHours),
+        preference
+      });
       setStudyPlan(generated);
+      addToast('Personalized Study Plan created!', 'success');
+    } catch (err) {
+      addToast(err.message || 'Failed to create study plan.', 'error');
+    } finally {
       setIsGenerating(false);
-      addToast('New 7-Day Study Plan created successfully!', 'success');
-    }, 600);
+    }
   };
 
   return (
@@ -69,6 +67,7 @@ export function StudyPlanner() {
                 value={examDate}
                 onChange={e => setExamDate(e.target.value)}
                 className="input-field"
+                required
               />
             </div>
 
@@ -131,7 +130,7 @@ export function StudyPlanner() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <button
-                      onClick={() => toggleDayCompletion(day.dayNumber)}
+                      onClick={() => toggleDayCompletion(day.dayNumber, day.completed)}
                       className="btn btn-ghost btn-icon"
                       style={{ padding: '0', color: day.completed ? 'var(--success)' : 'var(--text-muted)' }}
                     >
@@ -139,7 +138,7 @@ export function StudyPlanner() {
                     </button>
 
                     <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', flexWrap: 'wrap' }}>
                         <strong style={{ fontSize: '1rem', textDecoration: day.completed ? 'line-through' : 'none' }}>
                           {day.dayName}: {day.subject}
                         </strong>
