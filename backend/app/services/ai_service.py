@@ -97,7 +97,7 @@ def _normalize_pdf_text(text: str) -> str:
 
 def _clean_sentence(s: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
-    s = re.sub(r"^[-•*\d.)]+\s*", "", s).strip()
+    s = re.sub(r"^(?:[-•*]|\d+[.)])\s+", "", s).strip()
     return s
 
 
@@ -131,7 +131,7 @@ def _extract_study_items(chunks: list[dict]) -> tuple[list[dict], list[str], lis
             predicate_pool.append(p)
 
     verb_pattern = re.compile(
-        r"^([A-Z][A-Za-z0-9()/,& \-]{1,52}?)\s+"
+        r"^([A-Z0-9][A-Za-z0-9()/,& \-]{1,52}?)\s+"
         r"(is|are|was|were|refers to|means|defines|describes|represents|"
         r"consists of|contains|provides|enables|allows|prevents|eliminates|"
         r"removes|requires|enforces|uses|stores|computes|handles)\s+(.+)$"
@@ -527,7 +527,8 @@ def generate_quiz_questions(
                 elif verb.lower() in {"means", "refers to", "defines", "describes", "represents"}:
                     q_text = f"What does {term} refer to in {subject}?"
                 else:
-                    q_text = f"According to your notes, what does {term} do ({verb})?"
+                    base_verb = verb[:-2] if verb.endswith("es") and verb[:-2].endswith(("s", "x", "z", "ch", "sh")) else (verb[:-1] if verb.endswith("s") else verb)
+                    q_text = f"According to your notes, what does {term} {base_verb}?"
 
                 correct_opt = cap_first(pred) if it["kind"] == "colon" or verb.lower() in {"is", "are", "was", "were", "means", "refers to"} else cap_first(f"It {verb} {pred}")
                 distractors = [cap_first(p) for p in predicate_pool if p.lower() != pred.lower()]
