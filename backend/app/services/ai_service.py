@@ -17,18 +17,23 @@ except Exception:
 def _call_llm_text(prompt: str, system_instruction: str = "") -> str | None:
     """Call Gemini or OpenAI-compatible API if configured; return None if unavailable."""
     if settings.gemini_api_key and genai is not None:
-        try:
-            client = genai.Client(api_key=settings.gemini_api_key)
-            full_prompt = f"{system_instruction}\n\n{prompt}".strip() if system_instruction else prompt
-            resp = client.models.generate_content(
-                model=settings.llm_model or "gemini-2.5-flash",
-                contents=full_prompt,
-            )
-            text = getattr(resp, "text", None)
-            if text and text.strip():
-                return text.strip()
-        except Exception:
-            pass
+        client = genai.Client(api_key=settings.gemini_api_key)
+        full_prompt = f"{system_instruction}\n\n{prompt}".strip() if system_instruction else prompt
+        candidate_models = []
+        for m in [settings.llm_model, "gemini-3.5-flash-lite", "gemini-flash-latest"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+        for model_name in candidate_models:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=full_prompt,
+                )
+                text = getattr(resp, "text", None)
+                if text and text.strip():
+                    return text.strip()
+            except Exception as exc:
+                print(f"[StudyVault Gemini error ({model_name})]: {exc}")
 
     if settings.openai_api_key:
         try:
@@ -41,7 +46,7 @@ def _call_llm_text(prompt: str, system_instruction: str = "") -> str | None:
                 url,
                 headers={"Authorization": f"Bearer {settings.openai_api_key}"},
                 json={
-                    "model": settings.llm_model if "gpt" in settings.llm_model else "gpt-4o-mini",
+                    "model": settings.llm_model if "gpt" in settings.llm_model or "llama" in settings.llm_model else "gpt-4o-mini",
                     "messages": messages,
                     "temperature": 0.4,
                 },
@@ -52,8 +57,8 @@ def _call_llm_text(prompt: str, system_instruction: str = "") -> str | None:
             content = data["choices"][0]["message"]["content"]
             if content and content.strip():
                 return content.strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[StudyVault OpenAI-compat error]: {exc}")
 
     return None
 
@@ -442,6 +447,46 @@ def _verb_question_phrase(verb: str) -> str:
     return f"specifically {v}"
 
 
+def enhance_topic_with_llm(filename: str, full_text: str, base_meta: dict) -> dict:
+    """Use LLM when configured to extract clean academic topic name, overview, concepts, and terms."""
+    if not (settings.gemini_api_key or settings.openai_api_key):
+        return base_meta
+
+    llm_raw = _call_llm_text(
+        system_instruction=(
+            "Return ONLY a valid JSON object with keys: "
+            "\"name\" (short clear topic title, 2-6 words), "
+            "\"subject\" (academic subject name), "
+            "\"overview\" (2-sentence summary of the notes), "
+            "\"keyConcepts\" (array of 4-6 clear concept titles), "
+            "\"importantTerms\" (array of 5-8 key technical terms)."
+        ),
+        prompt=f"Filename: {filename}\n\nNotes excerpt:\n{full_text[:5000]}",
+    )
+    if not llm_raw:
+        return base_meta
+
+    try:
+        parsed = _extract_json_block(llm_raw)
+        if isinstance(parsed, dict):
+            updated = dict(base_meta)
+            if parsed.get("name"):
+                updated["name"] = str(parsed["name"])[:80]
+            if parsed.get("subject"):
+                updated["subject"] = str(parsed["subject"])[:80]
+            if parsed.get("overview"):
+                updated["overview"] = str(parsed["overview"])[:300]
+            if isinstance(parsed.get("keyConcepts"), list) and parsed["keyConcepts"]:
+                updated["keyConcepts"] = [str(x) for x in parsed["keyConcepts"][:6]]
+                updated["topicsCount"] = len(updated["keyConcepts"])
+            if isinstance(parsed.get("importantTerms"), list) and parsed["importantTerms"]:
+                updated["importantTerms"] = [str(x) for x in parsed["importantTerms"][:8]]
+            return updated
+    except Exception:
+        pass
+    return base_meta
+
+
 def generate_quiz_questions(
     subject: str,
     topic: str,
@@ -450,16 +495,20 @@ def generate_quiz_questions(
     chunks: list[dict],
 ) -> list[dict]:
     if chunks:
-        context = "\n\n".join(c["content"] for c in chunks[:6])
+        context = "\n\n".join(c["content"] for c in chunks[:8])
         llm_raw = _call_llm_text(
             system_instruction=(
+                "You are an expert professor writing a multiple-choice quiz strictly from the student's notes. "
                 "Return ONLY valid JSON: an array of quiz question objects. Each object must have: "
-                "\"question\" (string), \"options\" (array of 4 strings prefixed A., B., C., D.), "
-                "\"correctAnswer\" (integer 0-3), \"explanation\" (string), and \"topic\" (string)."
+                "\"question\" (a clear, conceptual question focusing on a specific topic from the notes—never include raw '#' markers or broken fragments), "
+                "\"options\" (array of exactly 4 plausible, concise options prefixed with 'A. ', 'B. ', 'C. ', 'D. '), "
+                "\"correctAnswer\" (integer 0-3), "
+                "\"explanation\" (1-2 sentences explaining why the answer is right), and "
+                "\"topic\" (specific subtopic name from the notes)."
             ),
             prompt=(
                 f"Generate {question_count} {difficulty}-difficulty multiple-choice questions on "
-                f"subject '{subject}' and topic '{topic}' grounded in these notes:\n\n{context}"
+                f"subject '{subject}' and topic '{topic}' based on these study notes:\n\n{context}"
             ),
         )
         if llm_raw:
@@ -620,11 +669,14 @@ def generate_flashcards_from_context(
     chunks: list[dict],
 ) -> list[dict]:
     if chunks:
-        context = "\n\n".join(c["content"] for c in chunks[:6])
+        context = "\n\n".join(c["content"] for c in chunks[:8])
         llm_raw = _call_llm_text(
             system_instruction=(
+                "You are an expert tutor creating active-recall study flashcards from the student's notes. "
                 "Return ONLY valid JSON: an array of flashcard objects with keys "
-                "\"subject\" (string), \"front\" (concise question/prompt), and \"back\" (clear answer)."
+                "\"subject\" (string), "
+                "\"front\" (a clear, specific study question about a concept, output, or syntax from the notes), and "
+                "\"back\" (a crisp, accurate answer/explanation)."
             ),
             prompt=f"Create {count} active-recall flashcards for '{subject}' from these study notes:\n\n{context}",
         )

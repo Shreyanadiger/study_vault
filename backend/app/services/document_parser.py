@@ -45,6 +45,10 @@ SUBJECT_KEYWORDS = {
         "react", "javascript", "typescript", "api", "rest", "frontend", "backend",
         "html", "css", "node", "fastapi", "authentication", "jwt",
     ],
+    "Python Programming": [
+        "python", "list comprehension", "dictionary", "tuple", "def ", "lambda",
+        "enumerate", "print(", "len(", "for ", "in range", "set comprehension",
+    ],
 }
 
 

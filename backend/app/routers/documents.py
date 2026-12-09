@@ -10,6 +10,7 @@ from ..config import settings
 from ..database import get_db
 from ..security import get_current_user
 from ..services.document_parser import parse_document
+from ..services.ai_service import enhance_topic_with_llm
 from ..services.rag_engine import chunk_sections, extract_topic_metadata
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
@@ -171,6 +172,7 @@ async def upload_document(
         )
 
     topic_meta = extract_topic_metadata(filename, parsed.full_text, resolved_subject)
+    topic_meta = enhance_topic_with_llm(filename, parsed.full_text, topic_meta)
     topic_id = f"topic-{uuid.uuid4().hex[:10]}"
     db.execute(
         """
